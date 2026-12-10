@@ -85,10 +85,10 @@
   const defaultState = {
     updatedAt: Date.now(),
     tasks: [],
-    habitLogs: {},        // { 'YYYY-MM-DD': { exercise: true, ... } }
-    habitMeta: {},        // { 'YYYY-MM-DD': { exercise: { value: true, updatedAt: 1700000000000 } } }
-    dayOverrides: {},     // { 'YYYY-MM-DD': 'workday' | 'offday' }
-    dayOverrideMeta: {},  // { 'YYYY-MM-DD': { mode: 'offday', updatedAt: 1700000000000 } }
+    habitLogs: {},
+    habitMeta: {},
+    dayOverrides: {},
+    dayOverrideMeta: {},
     settings: {
       theme: 'auto',
       streakThreshold: 80,
@@ -104,6 +104,10 @@
   let lastUndoAction = null;
   let editingSubtasks = [];
   let selectedWeekdays = [];
+
+  function isReadOnly() {
+    return Boolean(syncConfig.readOnly);
+  }
 
   function loadState() {
     try {
@@ -123,6 +127,7 @@
   }
 
   function saveState(triggerSync = true) {
+    if (isReadOnly()) return;
     state.updatedAt = Date.now();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     if (triggerSync) queueSync();
@@ -148,11 +153,16 @@
 
   function loadSyncConfig() {
     try {
-      return JSON.parse(localStorage.getItem(SYNC_CFG_KEY)) || {
-        owner: '', repo: '', path: 'tasks.json', token: ''
+      return {
+        owner: '',
+        repo: '',
+        path: 'tasks.json',
+        token: '',
+        readOnly: false,
+        ...(JSON.parse(localStorage.getItem(SYNC_CFG_KEY)) || {})
       };
     } catch {
-      return { owner: '', repo: '', path: 'tasks.json', token: '' };
+      return { owner: '', repo: '', path: 'tasks.json', token: '', readOnly: false };
     }
   }
 
@@ -241,14 +251,33 @@
     return { title: text || raw.trim(), startDate, dueDate, recurrence, tag };
   }
 
+  function applyReadOnlyUI() {
+    const ro = isReadOnly();
+    const dock = document.getElementById('quickAddDock');
+    const newTaskBtn = document.getElementById('openNewTaskBtn');
+    const modeBtn = document.getElementById('dayModeBtn');
+
+    if (newTaskBtn) newTaskBtn.classList.toggle('hidden', ro);
+    if (modeBtn) modeBtn.disabled = ro;
+
+    if (dock) {
+      if (ro) {
+        dock.classList.add('hidden');
+      } else if (activeTab === 'today' || activeTab === 'upcoming') {
+        dock.classList.remove('hidden');
+      }
+    }
+  }
+
   // --- Rendering: Today ---
   function renderToday() {
     const now = new Date();
     const todayKey = toDateKey(now);
     const mode = getDayMode(todayKey);
     const schedule = SCHEDULES[mode];
+    const ro = isReadOnly();
 
-    document.getElementById('headerTitle').textContent = 'Today';
+    document.getElementById('headerTitle').textContent = ro ? 'Today (Read-Only)' : 'Today';
     document.getElementById('headerDate').textContent = now.toLocaleDateString('en-US', {
       weekday: 'short', month: 'short', day: 'numeric'
     });
@@ -281,13 +310,15 @@
       const card = document.createElement('div');
       card.className = `task-card ${done ? 'completed' : ''}`;
       card.innerHTML = `
-        <button class="check-btn habit" aria-label="Toggle ${h.title}">${done ? '✓' : ''}</button>
+        <button class="check-btn habit" aria-label="Toggle ${h.title}" ${ro ? 'disabled' : ''}>${done ? '✓' : ''}</button>
         <div class="task-body">
           <div class="task-title">${h.title}</div>
         </div>
         <span class="time-window">${h.time}</span>
       `;
-      card.querySelector('.check-btn').addEventListener('click', () => toggleHabit(todayKey, h.id, h.title));
+      if (!ro) {
+        card.querySelector('.check-btn').addEventListener('click', () => toggleHabit(todayKey, h.id, h.title));
+      }
       routineListEl.appendChild(card);
     });
 
@@ -314,7 +345,7 @@
     document.getElementById('emptyTodayState').classList.toggle('hidden', activeTasks.length > 0);
 
     activeTasks.forEach((t) => {
-      taskListEl.appendChild(buildTaskCard(t, todayKey, false));
+      taskListEl.appendChild(buildTaskCard(t, todayKey, false, ro));
     });
 
     const doneSection = document.getElementById('doneSection');
@@ -326,14 +357,15 @@
     doneList.innerHTML = '';
 
     completedTodayTasks.forEach((t) => {
-      doneList.appendChild(buildTaskCard(t, todayKey, true));
+      doneList.appendChild(buildTaskCard(t, todayKey, true, ro));
     });
 
     const streakInfo = computeStreakStats();
     document.getElementById('headerStreakCount').textContent = streakInfo.current;
+    applyReadOnlyUI();
   }
 
-  function buildTaskCard(task, todayKey, isDone) {
+  function buildTaskCard(task, todayKey, isDone, ro) {
     const card = document.createElement('div');
     card.className = `task-card ${isDone ? 'completed' : ''}`;
 
@@ -360,24 +392,27 @@
     }
 
     card.innerHTML = `
-      <button class="check-btn" aria-label="Complete task">${isDone ? '✓' : ''}</button>
+      <button class="check-btn" aria-label="Complete task" ${ro ? 'disabled' : ''}>${isDone ? '✓' : ''}</button>
       <div class="task-body">
         <div class="task-title">${escapeHtml(task.title)}</div>
         ${badges.length ? `<div class="task-meta">${badges.join('')}</div>` : ''}
       </div>
-      <span class="time-window">▸</span>
+      <span class="time-window">${ro ? '' : '▸'}</span>
     `;
 
-    card.querySelector('.check-btn').addEventListener('click', (e) => {
-      e.stopPropagation();
-      toggleTask(task.id, todayKey);
-    });
-    card.querySelector('.task-body').addEventListener('click', () => openTaskModal(task.id));
+    if (!ro) {
+      card.querySelector('.check-btn').addEventListener('click', (e) => {
+        e.stopPropagation();
+        toggleTask(task.id, todayKey);
+      });
+      card.querySelector('.task-body').addEventListener('click', () => openTaskModal(task.id));
+    }
     return card;
   }
 
   // --- Toggle Actions & Undo Toast ---
   function toggleHabit(dateKey, habitId, label) {
+    if (isReadOnly()) return;
     const prev = Boolean(state.habitLogs[dateKey]?.[habitId]);
     const next = !prev;
     setHabitValue(dateKey, habitId, next, Date.now());
@@ -395,6 +430,7 @@
   }
 
   function toggleTask(taskId, dateKey) {
+    if (isReadOnly()) return;
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
 
@@ -432,7 +468,7 @@
   }
 
   document.getElementById('toastUndoBtn').addEventListener('click', () => {
-    if (lastUndoAction) lastUndoAction();
+    if (lastUndoAction && !isReadOnly()) lastUndoAction();
     document.getElementById('undoToast').classList.add('hidden');
   });
 
@@ -450,6 +486,7 @@
     const todayKey = toDateKey();
     const container = document.getElementById('upcomingContainer');
     container.innerHTML = '';
+    const ro = isReadOnly();
 
     const upcoming = state.tasks.filter((t) => {
       if (t.deleted) return false;
@@ -502,15 +539,18 @@
               ${info.map((i) => `<span class="meta-chip">${escapeHtml(i)}</span>`).join('')}
             </div>
           </div>
-          <span class="time-window">▸</span>
+          <span class="time-window">${ro ? '' : '▸'}</span>
         `;
-        card.addEventListener('click', () => openTaskModal(t.id));
+        if (!ro) {
+          card.addEventListener('click', () => openTaskModal(t.id));
+        }
         cardList.appendChild(card);
       });
 
       sec.appendChild(cardList);
       container.appendChild(sec);
     });
+    applyReadOnlyUI();
   }
 
   // --- Analytics & Heat Map Engine ---
@@ -673,6 +713,7 @@
 
   // --- Task Create / Edit Modal ---
   function openTaskModal(taskId = null, prefill = null) {
+    if (isReadOnly()) return;
     const overlay = document.getElementById('taskModalOverlay');
     const isNew = !taskId;
     document.getElementById('modalTitle').textContent = isNew ? 'New Task' : 'Edit Task';
@@ -740,13 +781,13 @@
     });
   }
 
-  // --- Conflict-Safe GitHub Private Repo Sync ---
+  // --- Conflict-Safe GitHub Sync (Phone = Read/Write, Laptop = Read-Only) ---
   let syncTimeout = null;
   let syncInFlight = false;
   let pendingPush = false;
 
   function queueSync() {
-    if (!syncConfig.owner || !syncConfig.repo || !syncConfig.token) return;
+    if (isReadOnly() || !syncConfig.owner || !syncConfig.repo || !syncConfig.token) return;
     pendingPush = true;
     setSyncBadge('Pending...');
     clearTimeout(syncTimeout);
@@ -765,7 +806,17 @@
   function mergeRemoteState(remote) {
     if (!remote || typeof remote !== 'object') return;
 
-    // 1. Merge tasks by id using latest updatedAt (and union recurring completedDates)
+    // In Read-Only mode (e.g., laptop), accept remote snapshot cleanly for viewing
+    if (isReadOnly()) {
+      state = {
+        ...structuredClone(defaultState),
+        ...remote,
+        settings: state.settings
+      };
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      return;
+    }
+
     const map = new Map();
     (remote.tasks || []).forEach((rt) => map.set(rt.id, { ...rt }));
 
@@ -783,7 +834,6 @@
     });
     state.tasks = Array.from(map.values());
 
-    // 2. Merge habitLogs per date and per habit using per-habit timestamps (habitMeta)
     const allDates = new Set([
       ...Object.keys(remote.habitLogs || {}),
       ...Object.keys(state.habitLogs || {}),
@@ -825,8 +875,7 @@
             nextMeta[dateKey][hId] = { ...rMeta };
           }
         } else if (lMeta) {
-          // If remote has a true value without timestamp, keep true unless local explicitly unticked later
-          if (rHas && rDayLogs[hId] === true && lMeta.value === false && !lMeta.explicitUntick) {
+          if (rHas && rDayLogs[hId] === true && lMeta.value === false) {
             nextLogs[dateKey][hId] = true;
             nextMeta[dateKey][hId] = { value: true, updatedAt: lMeta.updatedAt };
           } else {
@@ -834,7 +883,7 @@
             nextMeta[dateKey][hId] = { ...lMeta };
           }
         } else if (rMeta) {
-          if (lHas && lDayLogs[hId] === true && rMeta.value === false && !rMeta.explicitUntick) {
+          if (lHas && lDayLogs[hId] === true && rMeta.value === false) {
             nextLogs[dateKey][hId] = true;
             nextMeta[dateKey][hId] = { value: true, updatedAt: rMeta.updatedAt };
           } else {
@@ -842,7 +891,6 @@
             nextMeta[dateKey][hId] = { ...rMeta };
           }
         } else {
-          // Legacy fallback when neither side has metadata
           const val = Boolean(lDayLogs[hId]) || Boolean(rDayLogs[hId]);
           nextLogs[dateKey][hId] = val;
           if (val) {
@@ -855,7 +903,6 @@
     state.habitLogs = nextLogs;
     state.habitMeta = nextMeta;
 
-    // 3. Merge dayOverrides per date using dayOverrideMeta timestamps
     const allOverrideDates = new Set([
       ...Object.keys(remote.dayOverrides || {}),
       ...Object.keys(state.dayOverrides || {}),
@@ -934,7 +981,7 @@
     const { owner, repo, path, token } = syncConfig;
     if (!owner || !repo || !token) return;
     if (syncInFlight) {
-      if (pushLocal) pendingPush = true;
+      if (pushLocal && !isReadOnly()) pendingPush = true;
       return;
     }
 
@@ -944,15 +991,20 @@
 
     try {
       setSyncBadge('Syncing...');
-      let { sha, remoteJson } = await fetchRemoteFile(apiBaseUrl, token);
+      const { sha, remoteJson } = await fetchRemoteFile(apiBaseUrl, token);
 
       if (remoteJson) {
         mergeRemoteState(remoteJson);
         renderCurrentTab();
       }
 
-      if (!pushLocal && !pendingPush) {
-        setSyncBadge(`Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+      // Read-only devices (e.g., laptop) never push back to GitHub
+      if (isReadOnly() || (!pushLocal && !pendingPush)) {
+        setSyncBadge(
+          isReadOnly()
+            ? `Read-Only · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+            : `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
+        );
         return;
       }
 
@@ -962,7 +1014,6 @@
 
       let putRes = await putRemoteFile(apiBaseUrl, token, sha, state);
 
-      // Optimistic concurrency retry if SHA changed concurrently
       if (putRes.status === 409 || putRes.status === 422) {
         const latest = await fetchRemoteFile(apiBaseUrl, token);
         if (latest.remoteJson) {
@@ -980,7 +1031,7 @@
       setSyncBadge(`Err: ${err.message}`);
     } finally {
       syncInFlight = false;
-      if (pendingPush) {
+      if (pendingPush && !isReadOnly()) {
         queueSync();
       }
     }
@@ -995,12 +1046,12 @@
     document.querySelectorAll('.tab-view').forEach((v) => v.classList.add('hidden'));
     document.getElementById(`view-${tab}`).classList.remove('hidden');
 
-    const showQuickAdd = tab === 'today' || tab === 'upcoming';
+    const showQuickAdd = !isReadOnly() && (tab === 'today' || tab === 'upcoming');
     document.getElementById('quickAddDock').classList.toggle('hidden', !showQuickAdd);
 
     if (tab !== 'today') {
-      document.getElementById('headerTitle').textContent =
-        tab.charAt(0).toUpperCase() + tab.slice(1);
+      const baseTitle = tab.charAt(0).toUpperCase() + tab.slice(1);
+      document.getElementById('headerTitle').textContent = isReadOnly() ? `${baseTitle} (Read-Only)` : baseTitle;
     }
     renderCurrentTab();
   }
@@ -1009,6 +1060,7 @@
     if (activeTab === 'today') renderToday();
     else if (activeTab === 'upcoming') renderUpcoming();
     else if (activeTab === 'insights') renderInsights();
+    applyReadOnlyUI();
   }
 
   document.querySelectorAll('.nav-item').forEach((btn) =>
@@ -1018,6 +1070,7 @@
   document.getElementById('streakChip').addEventListener('click', () => switchTab('insights'));
 
   document.getElementById('dayModeBtn').addEventListener('click', () => {
+    if (isReadOnly()) return;
     const todayKey = toDateKey();
     const nextMode = getDayMode(todayKey) === 'workday' ? 'offday' : 'workday';
     setDayModeValue(todayKey, nextMode, Date.now());
@@ -1032,6 +1085,7 @@
 
   document.getElementById('quickAddForm').addEventListener('submit', (e) => {
     e.preventDefault();
+    if (isReadOnly()) return;
     const input = document.getElementById('quickAddInput');
     if (!input.value.trim()) return;
     const parsed = parseQuickAdd(input.value);
@@ -1052,6 +1106,7 @@
   });
 
   document.getElementById('quickAddDetailsBtn').addEventListener('click', () => {
+    if (isReadOnly()) return;
     const raw = document.getElementById('quickAddInput').value.trim();
     openTaskModal(null, raw ? parseQuickAdd(raw) : null);
   });
@@ -1082,6 +1137,7 @@
 
   document.getElementById('taskEditForm').addEventListener('submit', (e) => {
     e.preventDefault();
+    if (isReadOnly()) return;
     const id = document.getElementById('editTaskId').value;
     const payload = {
       title: document.getElementById('editTaskTitle').value.trim(),
@@ -1115,6 +1171,7 @@
   });
 
   document.getElementById('deleteTaskBtn').addEventListener('click', () => {
+    if (isReadOnly()) return;
     const id = document.getElementById('editTaskId').value;
     const task = state.tasks.find((t) => t.id === id);
     if (task) {
@@ -1159,24 +1216,45 @@
     saveState(false);
   });
 
-  // Sync Settings
+  // Inject Read-Only Mode toggle inside GitHub Sync card if not already in HTML
+  const syncCard = document.querySelector('#view-settings .form-stack');
+  if (syncCard && !document.getElementById('ghReadOnly')) {
+    const roRow = document.createElement('label');
+    roRow.className = 'setting-row';
+    roRow.style.borderBottom = 'none';
+    roRow.innerHTML = `
+      <div>
+        <div class="setting-label">Read-Only Mode (Laptop)</div>
+        <div class="setting-desc">Pulls data from GitHub without editing or pushing</div>
+      </div>
+      <input type="checkbox" id="ghReadOnly" class="toggle-input" />
+    `;
+    syncCard.insertBefore(roRow, syncCard.querySelector('.btn-row'));
+  }
+
+  const roCheckbox = document.getElementById('ghReadOnly');
+  if (roCheckbox) roCheckbox.checked = Boolean(syncConfig.readOnly);
+
   document.getElementById('ghOwner').value = syncConfig.owner || '';
   document.getElementById('ghRepo').value = syncConfig.repo || '';
   document.getElementById('ghPath').value = syncConfig.path || 'tasks.json';
   document.getElementById('ghToken').value = syncConfig.token || '';
 
   document.getElementById('saveSyncBtn').addEventListener('click', () => {
+    const roVal = roCheckbox ? roCheckbox.checked : false;
     syncConfig = {
       owner: document.getElementById('ghOwner').value.trim(),
       repo: document.getElementById('ghRepo').value.trim(),
       path: document.getElementById('ghPath').value.trim() || 'tasks.json',
-      token: document.getElementById('ghToken').value.trim()
+      token: document.getElementById('ghToken').value.trim(),
+      readOnly: roVal
     };
     localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(syncConfig));
-    syncWithGitHub(true);
+    applyReadOnlyUI();
+    syncWithGitHub(!roVal);
   });
 
-  document.getElementById('pullSyncBtn').addEventListener('click', () => syncWithGitHub(true));
+  document.getElementById('pullSyncBtn').addEventListener('click', () => syncWithGitHub(!isReadOnly()));
 
   // JSON Export / Import
   document.getElementById('exportJsonBtn').addEventListener('click', () => {
@@ -1188,6 +1266,7 @@
   });
 
   document.getElementById('importJsonInput').addEventListener('change', (e) => {
+    if (isReadOnly()) return;
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
@@ -1244,12 +1323,12 @@
       .replace(/"/g, '&quot;');
   }
 
-  // Register Service Worker & Initial Render (Pull-first on load)
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
   renderToday();
-  if (syncConfig.token) syncWithGitHub(false);
+  applyReadOnlyUI();
+  if (syncConfig.token) syncWithGitHub(!isReadOnly());
   setInterval(renderToday, 60000);
 })();
