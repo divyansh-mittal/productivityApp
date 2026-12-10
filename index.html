@@ -1,0 +1,366 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#0F766E" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <title>Today</title>
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Header -->
+    <header class="top-bar">
+      <div class="top-bar-left">
+        <h1 id="headerTitle">Today</h1>
+        <span id="headerDate" class="subtitle"></span>
+      </div>
+      <div class="top-bar-right">
+        <button id="dayModeBtn" class="pill-btn" title="Toggle Workday / Off Day (Holiday)">
+          <span id="dayModeLabel">Workday</span>
+        </button>
+        <button id="streakChip" class="streak-chip" title="View Insights">
+          <span class="flame">🔥</span>
+          <span id="headerStreakCount">0</span>
+        </button>
+      </div>
+    </header>
+
+    <!-- Main Scrollable Content -->
+    <main class="content-area">
+      <!-- TAB 1: TODAY -->
+      <section id="view-today" class="tab-view active">
+        <!-- Now / Next Live Strip -->
+        <div id="nowNextCard" class="now-next-card">
+          <div class="now-row">
+            <span class="badge-live">NOW</span>
+            <span id="nowText" class="now-title">Loading schedule...</span>
+          </div>
+          <div class="next-row">
+            <span class="badge-next">NEXT</span>
+            <span id="nextText" class="next-title"></span>
+          </div>
+        </div>
+
+        <!-- Daily Routine Habits -->
+        <div class="section-block">
+          <div class="section-header">
+            <span class="section-title">DAILY ROUTINE</span>
+            <div class="progress-inline">
+              <span id="routineCounter" class="muted-text">0/0</span>
+              <div class="mini-ring" id="routineRing"></div>
+            </div>
+          </div>
+          <div id="routineList" class="card-list"></div>
+        </div>
+
+        <!-- Tasks & Carry-Forward -->
+        <div class="section-block">
+          <div class="section-header">
+            <span class="section-title">TASKS & CARRY-FORWARD</span>
+            <span id="taskCounter" class="muted-text">0</span>
+          </div>
+          <div id="todayTaskList" class="card-list"></div>
+          <div id="emptyTodayState" class="empty-state hidden">
+            All clear for today. Enjoy the calm.
+          </div>
+        </div>
+
+        <!-- Collapsed Done Section -->
+        <div id="doneSection" class="section-block hidden">
+          <button id="toggleDoneBtn" class="collapse-toggle" aria-expanded="false">
+            <span id="doneChevron">▸</span>
+            <span id="doneSectionLabel">Done today (0)</span>
+          </button>
+          <div id="doneList" class="card-list done-list hidden"></div>
+        </div>
+      </section>
+
+      <!-- TAB 2: UPCOMING -->
+      <section id="view-upcoming" class="tab-view hidden">
+        <div class="section-header">
+          <span class="section-title">SCHEDULED & UPCOMING</span>
+          <button id="openNewTaskBtn" class="text-action-btn">+ New Task</button>
+        </div>
+        <div id="upcomingContainer"></div>
+        <div id="emptyUpcomingState" class="empty-state hidden">
+          No future tasks scheduled. Add one with a future start date or recurrence.
+        </div>
+      </section>
+
+      <!-- TAB 3: INSIGHTS -->
+      <section id="view-insights" class="tab-view hidden">
+        <div class="stats-grid">
+          <div class="stat-card">
+            <span class="stat-label">CURRENT STREAK</span>
+            <div class="stat-value">🔥 <span id="statCurrentStreak">0</span> days</div>
+            <span id="statBestStreak" class="stat-sub">Best: 0 days</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">CAT STUDY HOURS</span>
+            <div class="stat-value"><span id="statCatWeek">0</span> hrs <small>/ wk</small></div>
+            <span id="statCatMonth" class="stat-sub">0 hrs last 30d</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">WEEKLY CONSISTENCY</span>
+            <div class="stat-value"><span id="statWeeklyPct">0%</span></div>
+            <span id="statWeeklyDelta" class="stat-sub">vs last week</span>
+          </div>
+          <div class="stat-card">
+            <span class="stat-label">BEST DAY</span>
+            <div class="stat-value" id="statBestDay">—</div>
+            <span id="statBestDayPct" class="stat-sub">Highest completion</span>
+          </div>
+        </div>
+
+        <!-- Consistency Heat Map -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span class="section-title">12-WEEK HEAT MAP</span>
+            <select id="heatmapFilter" class="compact-select" aria-label="Filter heat map">
+              <option value="all">All Habits</option>
+              <option value="exercise">Exercise / Walk</option>
+              <option value="cat">CAT Prep</option>
+              <option value="read">Read</option>
+            </select>
+          </div>
+          <div class="heatmap-wrapper">
+            <div class="heatmap-days">
+              <span>M</span><span>T</span><span>W</span><span>T</span><span>F</span><span>S</span><span>S</span>
+            </div>
+            <div id="heatmapGrid" class="heatmap-grid"></div>
+          </div>
+          <div class="heatmap-footer">
+            <span id="heatmapInspect" class="stat-sub">Tap any square to inspect day</span>
+            <div class="legend">
+              <span>Less</span>
+              <i class="lvl-0"></i><i class="lvl-1"></i><i class="lvl-2"></i><i class="lvl-3"></i>
+              <span>More</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- 30-Day Habit Breakdown -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span class="section-title">30-DAY HABIT SCORES</span>
+          </div>
+          <div id="habitScoresList" class="habit-bars"></div>
+        </div>
+
+        <!-- Milestones -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span class="section-title">MILESTONES</span>
+          </div>
+          <div id="milestonesRow" class="milestones-row"></div>
+        </div>
+      </section>
+
+      <!-- TAB 4: SETTINGS -->
+      <section id="view-settings" class="tab-view hidden">
+        <div class="panel-card">
+          <div class="panel-header">
+            <span class="section-title">APPEARANCE & STREAK RULES</span>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Theme</div>
+              <div class="setting-desc">Light, Dark, or follow system</div>
+            </div>
+            <select id="themeSelect" class="compact-select">
+              <option value="auto">Auto</option>
+              <option value="light">Light</option>
+              <option value="dark">Dark</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Daily Streak Target</div>
+              <div class="setting-desc">Minimum routine % to keep streak</div>
+            </div>
+            <select id="thresholdSelect" class="compact-select">
+              <option value="70">70%</option>
+              <option value="80" selected>80%</option>
+              <option value="100">100%</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <div>
+              <div class="setting-label">Weekly Grace Day</div>
+              <div class="setting-desc">1 forgiving miss per week preserves streak</div>
+            </div>
+            <input type="checkbox" id="graceToggle" class="toggle-input" checked />
+          </div>
+        </div>
+
+        <!-- Custom Recurring Habits -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span class="section-title">CORE DAILY ROUTINES</span>
+          </div>
+          <p class="setting-desc" style="margin-bottom: 10px;">
+            Workday: 6–9 AM Exercise, 10–5 Job (2–3 Break), 6–9 PM CAT, 9–10 PM Read.<br/>
+            Off Day / Weekend: 10–5 PM CAT (2–3 Break), 6–7 PM Walk, 7–9 PM Personal, 9–10 PM Read.
+          </p>
+        </div>
+
+        <!-- GitHub Sync -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span class="section-title">GITHUB SYNC (PRIVATE REPO)</span>
+            <span id="syncStatusBadge" class="sync-badge">Local only</span>
+          </div>
+          <div class="form-stack">
+            <input type="text" id="ghOwner" class="text-input" placeholder="GitHub Username (e.g. rahul)" />
+            <input type="text" id="ghRepo" class="text-input" placeholder="Private Repo Name (e.g. today-data)" />
+            <input type="text" id="ghPath" class="text-input" value="tasks.json" placeholder="File path (tasks.json)" />
+            <input type="password" id="ghToken" class="text-input" placeholder="Fine-grained Personal Access Token" />
+            <div class="btn-row">
+              <button id="saveSyncBtn" class="primary-btn">Save & Sync Now</button>
+              <button id="pullSyncBtn" class="secondary-btn">Force Sync</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Backup -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <span class="section-title">JSON BACKUP</span>
+          </div>
+          <div class="btn-row">
+            <button id="exportJsonBtn" class="secondary-btn">Export JSON</button>
+            <label class="secondary-btn file-btn">
+              Import JSON
+              <input type="file" id="importJsonInput" accept=".json" hidden />
+            </label>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- Thumb-Reach Quick-Add Bar (Visible on Today & Upcoming) -->
+    <div id="quickAddDock" class="quick-add-dock">
+      <form id="quickAddForm" class="quick-add-form">
+        <input
+          type="text"
+          id="quickAddInput"
+          class="quick-add-input"
+          placeholder='Quick add... e.g. "Mock test sat #CAT"'
+          autocomplete="off"
+        />
+        <button type="button" id="quickAddDetailsBtn" class="icon-btn" title="Add with dates & recurrence">⚙</button>
+        <button type="submit" class="add-submit-btn" aria-label="Add task">+</button>
+      </form>
+    </div>
+
+    <!-- Bottom Navigation -->
+    <nav class="bottom-nav">
+      <button class="nav-item active" data-tab="today">
+        <span class="nav-icon">◉</span>
+        <span>Today</span>
+      </button>
+      <button class="nav-item" data-tab="upcoming">
+        <span class="nav-icon">◷</span>
+        <span>Upcoming</span>
+      </button>
+      <button class="nav-item" data-tab="insights">
+        <span class="nav-icon">▤</span>
+        <span>Insights</span>
+      </button>
+      <button class="nav-item" data-tab="settings">
+        <span class="nav-icon">⚙</span>
+        <span>Settings</span>
+      </button>
+    </nav>
+  </div>
+
+  <!-- Task Create / Edit Bottom Sheet -->
+  <div id="taskModalOverlay" class="modal-overlay hidden">
+    <div class="bottom-sheet" role="dialog" aria-modal="true">
+      <div class="sheet-header">
+        <h2 id="modalTitle">Edit Task</h2>
+        <button id="closeModalBtn" class="icon-btn" aria-label="Close">✕</button>
+      </div>
+      <form id="taskEditForm" class="form-stack">
+        <input type="hidden" id="editTaskId" />
+        <input type="text" id="editTaskTitle" class="text-input" placeholder="Task title" required />
+
+        <div class="two-col">
+          <label class="field-label">
+            <span>Start Date (Hidden until)</span>
+            <input type="date" id="editStartDate" class="text-input" />
+          </label>
+          <label class="field-label">
+            <span>Due Date (Optional)</span>
+            <input type="date" id="editDueDate" class="text-input" />
+          </label>
+        </div>
+
+        <div class="two-col">
+          <label class="field-label">
+            <span>Recurrence</span>
+            <select id="editRecurrence" class="text-input">
+              <option value="none">One-off (Carry forward)</option>
+              <option value="daily">Daily</option>
+              <option value="weekdays">Weekdays (Mon–Fri)</option>
+              <option value="weekends">Weekends / Off Days</option>
+              <option value="weekly">Weekly (Selected days)</option>
+              <option value="interval">Every N days</option>
+              <option value="monthly">Monthly on day</option>
+            </select>
+          </label>
+          <label class="field-label">
+            <span>Tag / Project</span>
+            <input type="text" id="editTag" class="text-input" placeholder="#CAT, #Personal..." />
+          </label>
+        </div>
+
+        <!-- Conditional Recurrence Controls -->
+        <div id="weeklyDaysPicker" class="weekday-picker hidden">
+          <button type="button" class="day-pill" data-day="1">Mon</button>
+          <button type="button" class="day-pill" data-day="2">Tue</button>
+          <button type="button" class="day-pill" data-day="3">Wed</button>
+          <button type="button" class="day-pill" data-day="4">Thu</button>
+          <button type="button" class="day-pill" data-day="5">Fri</button>
+          <button type="button" class="day-pill" data-day="6">Sat</button>
+          <button type="button" class="day-pill" data-day="0">Sun</button>
+        </div>
+
+        <div id="intervalPicker" class="hidden">
+          <label class="field-label">
+            <span>Repeat every N days</span>
+            <input type="number" id="editIntervalDays" class="text-input" min="2" max="365" value="3" />
+          </label>
+        </div>
+
+        <!-- Subtasks -->
+        <div class="subtasks-box">
+          <span class="section-title">SUBTASKS / CHECKLIST</span>
+          <div id="editSubtaskList" class="subtask-edit-list"></div>
+          <div class="subtask-add-row">
+            <input type="text" id="newSubtaskInput" class="text-input" placeholder="Add a step..." />
+            <button type="button" id="addSubtaskBtn" class="secondary-btn">Add</button>
+          </div>
+        </div>
+
+        <div class="sheet-actions">
+          <button type="button" id="deleteTaskBtn" class="danger-btn">Delete</button>
+          <button type="submit" class="primary-btn">Save Task</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Undo Toast -->
+  <div id="undoToast" class="toast hidden">
+    <span id="toastMessage">Completed</span>
+    <button id="toastUndoBtn" class="toast-undo">Undo</button>
+  </div>
+
+  <canvas id="confettiCanvas" class="confetti-canvas"></canvas>
+  <script src="app.js"></script>
+</body>
+</html>
