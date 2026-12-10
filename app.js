@@ -84,9 +84,11 @@
 
   const defaultState = {
     updatedAt: Date.now(),
-    tasks: [], // { id, title, startDate, dueDate, recurrence, weekdays, intervalDays, createdAt, completedOn, completedDates:[], tag, subtasks:[{id,text,done}], updatedAt, deleted }
-    habitLogs: {}, // { 'YYYY-MM-DD': { exercise: true, cat: true, ... } }
-    dayOverrides: {}, // { 'YYYY-MM-DD': 'workday' | 'offday' }
+    tasks: [],
+    habitLogs: {},        // { 'YYYY-MM-DD': { exercise: true, ... } }
+    habitMeta: {},        // { 'YYYY-MM-DD': { exercise: { value: true, updatedAt: 1700000000000 } } }
+    dayOverrides: {},     // { 'YYYY-MM-DD': 'workday' | 'offday' }
+    dayOverrideMeta: {},  // { 'YYYY-MM-DD': { mode: 'offday', updatedAt: 1700000000000 } }
     settings: {
       theme: 'auto',
       streakThreshold: 80,
@@ -107,7 +109,14 @@
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
       if (!raw) return structuredClone(defaultState);
-      return { ...structuredClone(defaultState), ...JSON.parse(raw) };
+      const parsed = JSON.parse(raw);
+      return {
+        ...structuredClone(defaultState),
+        ...parsed,
+        habitMeta: parsed.habitMeta || {},
+        dayOverrideMeta: parsed.dayOverrideMeta || {},
+        settings: { ...structuredClone(defaultState).settings, ...(parsed.settings || {}) }
+      };
     } catch {
       return structuredClone(defaultState);
     }
@@ -117,6 +126,24 @@
     state.updatedAt = Date.now();
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
     if (triggerSync) queueSync();
+  }
+
+  function setHabitValue(dateKey, habitId, value, ts = Date.now()) {
+    if (!state.habitLogs[dateKey]) state.habitLogs[dateKey] = {};
+    if (!state.habitMeta[dateKey]) state.habitMeta[dateKey] = {};
+    state.habitLogs[dateKey][habitId] = Boolean(value);
+    state.habitMeta[dateKey][habitId] = {
+      value: Boolean(value),
+      updatedAt: ts
+    };
+  }
+
+  function setDayModeValue(dateKey, mode, ts = Date.now()) {
+    state.dayOverrides[dateKey] = mode;
+    state.dayOverrideMeta[dateKey] = {
+      mode,
+      updatedAt: ts
+    };
   }
 
   function loadSyncConfig() {
@@ -143,7 +170,6 @@
 
     const rec = task.recurrence || 'none';
     if (rec === 'none') {
-      // Carry forward until completed
       if (task.completedOn && task.completedOn < dateKey) return false;
       return true;
     }
@@ -185,14 +211,12 @@
     let recurrence = 'none';
     let tag = '';
 
-    // Extract #tag
     const tagMatch = text.match(/(^|\s)(#[a-zA-Z0-9_-]+)/);
     if (tagMatch) {
       tag = tagMatch[2];
       text = text.replace(tagMatch[0], ' ').trim();
     }
 
-    // Simple natural keywords
     if (/\btomorrow\b/i.test(text)) {
       startDate = addDays(todayKey, 1);
       dueDate = startDate;
@@ -224,7 +248,6 @@
     const mode = getDayMode(todayKey);
     const schedule = SCHEDULES[mode];
 
-    // Header
     document.getElementById('headerTitle').textContent = 'Today';
     document.getElementById('headerDate').textContent = now.toLocaleDateString('en-US', {
       weekday: 'short', month: 'short', day: 'numeric'
@@ -235,7 +258,6 @@
     modeLabel.textContent = mode === 'workday' ? 'Workday' : 'Off Day';
     modeBtn.classList.toggle('offday', mode === 'offday');
 
-    // Now / Next Strip
     const mins = now.getHours() * 60 + now.getMinutes();
     const idx = schedule.blocks.findIndex((b) => mins >= b.start && mins < b.end);
     const currentBlock = schedule.blocks[idx] || schedule.blocks[0];
@@ -246,12 +268,11 @@
     document.getElementById('nextText').textContent =
       `${formatMinutes(nextBlock.start)}–${formatMinutes(nextBlock.end)} · ${nextBlock.label}`;
 
-    // Daily Routine Habits + Recurring Habits
     const logs = state.habitLogs[todayKey] || {};
     const routineListEl = document.getElementById('routineList');
     routineListEl.innerHTML = '';
 
-    let habitTotal = schedule.habits.length;
+    const habitTotal = schedule.habits.length;
     let habitDone = 0;
 
     schedule.habits.forEach((h) => {
@@ -270,7 +291,6 @@
       routineListEl.appendChild(card);
     });
 
-    // Scheduled recurring tasks for today
     const dueTasks = state.tasks.filter((t) => isTaskScheduledForDate(t, todayKey));
     const activeTasks = [];
     const completedTodayTasks = [];
@@ -283,13 +303,11 @@
       }
     });
 
-    // Update routine progress ring
     const pct = habitTotal ? Math.round((habitDone / habitTotal) * 100) : 0;
     document.getElementById('routineCounter').textContent = `${habitDone}/${habitTotal}`;
     document.getElementById('routineRing').style.background =
       `conic-gradient(var(--accent) ${pct}%, var(--border) ${pct}%)`;
 
-    // Render Active Tasks & Carry-Forward
     const taskListEl = document.getElementById('todayTaskList');
     taskListEl.innerHTML = '';
     document.getElementById('taskCounter').textContent = activeTasks.length;
@@ -299,7 +317,6 @@
       taskListEl.appendChild(buildTaskCard(t, todayKey, false));
     });
 
-    // Render Collapsed Done Today
     const doneSection = document.getElementById('doneSection');
     const doneList = document.getElementById('doneList');
     doneSection.classList.toggle('hidden', completedTodayTasks.length === 0);
@@ -312,7 +329,6 @@
       doneList.appendChild(buildTaskCard(t, todayKey, true));
     });
 
-    // Update Streak Chip
     const streakInfo = computeStreakStats();
     document.getElementById('headerStreakCount').textContent = streakInfo.current;
   }
@@ -362,16 +378,16 @@
 
   // --- Toggle Actions & Undo Toast ---
   function toggleHabit(dateKey, habitId, label) {
-    if (!state.habitLogs[dateKey]) state.habitLogs[dateKey] = {};
-    const prev = Boolean(state.habitLogs[dateKey][habitId]);
-    state.habitLogs[dateKey][habitId] = !prev;
-    saveState();
+    const prev = Boolean(state.habitLogs[dateKey]?.[habitId]);
+    const next = !prev;
+    setHabitValue(dateKey, habitId, next, Date.now());
+    saveState(true);
     renderToday();
 
-    if (!prev) {
+    if (next) {
       showToast(`Completed "${label}"`, () => {
-        state.habitLogs[dateKey][habitId] = false;
-        saveState();
+        setHabitValue(dateKey, habitId, false, Date.now());
+        saveState(true);
         renderToday();
       });
       checkAllHabitsCelebration(dateKey);
@@ -391,12 +407,12 @@
       task.completedDates = task.completedDates || [];
       if (wasDone) {
         task.completedDates = task.completedDates.filter((d) => d !== dateKey);
-      } else {
+      } else if (!task.completedDates.includes(dateKey)) {
         task.completedDates.push(dateKey);
       }
     }
     task.updatedAt = Date.now();
-    saveState();
+    saveState(true);
     renderToday();
 
     if (!wasDone) {
@@ -517,11 +533,9 @@
     const threshold = Number(state.settings.streakThreshold) || 80;
     const useGrace = Boolean(state.settings.graceDay);
 
-    // Build 180 days history
-    let current = 0;
     let best = 0;
     let running = 0;
-    let graceUsedInWeek = {};
+    const graceUsedInWeek = {};
 
     for (let i = 179; i >= 0; i--) {
       const key = addDays(todayKey, -i);
@@ -531,7 +545,6 @@
       if (pct >= threshold) {
         running++;
       } else if (i === 0) {
-        // Today still in progress doesn't break streak until midnight
         continue;
       } else if (useGrace && !graceUsedInWeek[weekBucket] && running > 0) {
         graceUsedInWeek[weekBucket] = true;
@@ -540,8 +553,7 @@
       }
       if (running > best) best = running;
     }
-    current = running;
-    return { current, best };
+    return { current: running, best };
   }
 
   function renderInsights() {
@@ -551,7 +563,6 @@
     document.getElementById('statBestStreak').textContent =
       current >= best && current > 0 ? 'Personal record!' : `Best: ${best} days`;
 
-    // CAT Hours (Last 7d & 30d)
     let cat7 = 0;
     let cat30 = 0;
     for (let i = 0; i < 30; i++) {
@@ -566,7 +577,6 @@
     document.getElementById('statCatWeek').textContent = cat7;
     document.getElementById('statCatMonth').textContent = `${cat30} hrs last 30d`;
 
-    // Weekly Consistency vs Previous Week
     let thisWkSum = 0;
     let prevWkSum = 0;
     for (let i = 0; i < 7; i++) {
@@ -580,7 +590,6 @@
     document.getElementById('statWeeklyDelta').textContent =
       `${delta >= 0 ? '+' : ''}${delta}% vs last week`;
 
-    // Best Day of Week (30 days)
     const dayNames = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
     const dayTotals = Array.from({ length: 7 }, () => ({ sum: 0, count: 0 }));
     for (let i = 0; i < 30; i++) {
@@ -601,7 +610,6 @@
     document.getElementById('statBestDay').textContent = dayNames[bestDow];
     document.getElementById('statBestDayPct').textContent = `${bestAvg}% avg completion`;
 
-    // 12-Week Heat Map (84 days aligned to Monday)
     const filter = document.getElementById('heatmapFilter').value;
     const grid = document.getElementById('heatmapGrid');
     grid.innerHTML = '';
@@ -629,7 +637,6 @@
       grid.appendChild(cell);
     }
 
-    // 30-Day Habit Scores
     const categories = [
       { key: 'exercise', label: 'Exercise / Walk' },
       { key: 'cat', label: 'CAT Prep' },
@@ -656,7 +663,6 @@
       barsEl.appendChild(row);
     });
 
-    // Milestones
     const milestones = [7, 14, 30, 50, 100];
     const msRow = document.getElementById('milestonesRow');
     msRow.innerHTML = milestones.map((m) => {
@@ -734,13 +740,17 @@
     });
   }
 
-  // --- GitHub Private Repo Sync ---
+  // --- Conflict-Safe GitHub Private Repo Sync ---
   let syncTimeout = null;
+  let syncInFlight = false;
+  let pendingPush = false;
+
   function queueSync() {
     if (!syncConfig.owner || !syncConfig.repo || !syncConfig.token) return;
+    pendingPush = true;
     setSyncBadge('Pending...');
     clearTimeout(syncTimeout);
-    syncTimeout = setTimeout(() => syncWithGitHub(), 1800);
+    syncTimeout = setTimeout(() => syncWithGitHub(true), 1500);
   }
 
   function setSyncBadge(text) {
@@ -748,71 +758,232 @@
     if (el) el.textContent = text;
   }
 
-  async function syncWithGitHub() {
-    const { owner, repo, path, token } = syncConfig;
-    if (!owner || !repo || !token) return;
-    const filePath = path || 'tasks.json';
-    const apiUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`;
-
-    try {
-      setSyncBadge('Syncing...');
-      const res = await fetch(apiUrl, {
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/vnd.github+json'
-        }
-      });
-
-      let sha = null;
-      if (res.ok) {
-        const data = await res.json();
-        sha = data.sha;
-        const remoteJson = JSON.parse(decodeURIComponent(escape(atob(data.content.replace(/\n/g, '')))));
-        mergeRemoteState(remoteJson);
-      } else if (res.status !== 404) {
-        throw new Error(`HTTP ${res.status}`);
-      }
-
-      const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(state, null, 2))));
-      const putRes = await fetch(apiUrl, {
-        method: 'PUT',
-        headers: {
-          Authorization: `Bearer ${token}`,
-          Accept: 'application/vnd.github+json',
-          'Content-Type': 'application/json'
-        },
-        body: JSON.stringify({
-          message: `Sync Today (${new Date().toISOString()})`,
-          content: encoded,
-          ...(sha ? { sha } : {})
-        })
-      });
-
-      if (!putRes.ok) throw new Error(`Save ${putRes.status}`);
-      setSyncBadge(`Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-      renderCurrentTab();
-    } catch (err) {
-      setSyncBadge('Offline / Retry');
-    }
+  function mergeCompletedDates(a = [], b = []) {
+    return Array.from(new Set([...(a || []), ...(b || [])]));
   }
 
   function mergeRemoteState(remote) {
     if (!remote || typeof remote !== 'object') return;
-    // Merge tasks by latest updatedAt
+
+    // 1. Merge tasks by id using latest updatedAt (and union recurring completedDates)
     const map = new Map();
-    (remote.tasks || []).forEach((t) => map.set(t.id, t));
-    state.tasks.forEach((local) => {
-      const rem = map.get(local.id);
-      if (!rem || (local.updatedAt || 0) >= (rem.updatedAt || 0)) {
-        map.set(local.id, local);
+    (remote.tasks || []).forEach((rt) => map.set(rt.id, { ...rt }));
+
+    (state.tasks || []).forEach((lt) => {
+      const rt = map.get(lt.id);
+      if (!rt) {
+        map.set(lt.id, { ...lt });
+        return;
       }
+      const lTime = lt.updatedAt || 0;
+      const rTime = rt.updatedAt || 0;
+      const winner = lTime >= rTime ? { ...lt } : { ...rt };
+      winner.completedDates = mergeCompletedDates(lt.completedDates, rt.completedDates);
+      map.set(lt.id, winner);
     });
     state.tasks = Array.from(map.values());
 
-    // Merge habit logs & overrides
-    state.habitLogs = { ...(remote.habitLogs || {}), ...state.habitLogs };
-    state.dayOverrides = { ...(remote.dayOverrides || {}), ...state.dayOverrides };
+    // 2. Merge habitLogs per date and per habit using per-habit timestamps (habitMeta)
+    const allDates = new Set([
+      ...Object.keys(remote.habitLogs || {}),
+      ...Object.keys(state.habitLogs || {}),
+      ...Object.keys(remote.habitMeta || {}),
+      ...Object.keys(state.habitMeta || {})
+    ]);
+
+    const nextLogs = {};
+    const nextMeta = {};
+
+    allDates.forEach((dateKey) => {
+      const rDayLogs = remote.habitLogs?.[dateKey] || {};
+      const lDayLogs = state.habitLogs?.[dateKey] || {};
+      const rDayMeta = remote.habitMeta?.[dateKey] || {};
+      const lDayMeta = state.habitMeta?.[dateKey] || {};
+
+      const habitIds = new Set([
+        ...Object.keys(rDayLogs),
+        ...Object.keys(lDayLogs),
+        ...Object.keys(rDayMeta),
+        ...Object.keys(lDayMeta)
+      ]);
+
+      nextLogs[dateKey] = {};
+      nextMeta[dateKey] = {};
+
+      habitIds.forEach((hId) => {
+        const rMeta = rDayMeta[hId];
+        const lMeta = lDayMeta[hId];
+        const rHas = Object.prototype.hasOwnProperty.call(rDayLogs, hId);
+        const lHas = Object.prototype.hasOwnProperty.call(lDayLogs, hId);
+
+        if (lMeta && rMeta) {
+          if (lMeta.updatedAt >= rMeta.updatedAt) {
+            nextLogs[dateKey][hId] = Boolean(lMeta.value);
+            nextMeta[dateKey][hId] = { ...lMeta };
+          } else {
+            nextLogs[dateKey][hId] = Boolean(rMeta.value);
+            nextMeta[dateKey][hId] = { ...rMeta };
+          }
+        } else if (lMeta) {
+          // If remote has a true value without timestamp, keep true unless local explicitly unticked later
+          if (rHas && rDayLogs[hId] === true && lMeta.value === false && !lMeta.explicitUntick) {
+            nextLogs[dateKey][hId] = true;
+            nextMeta[dateKey][hId] = { value: true, updatedAt: lMeta.updatedAt };
+          } else {
+            nextLogs[dateKey][hId] = Boolean(lMeta.value);
+            nextMeta[dateKey][hId] = { ...lMeta };
+          }
+        } else if (rMeta) {
+          if (lHas && lDayLogs[hId] === true && rMeta.value === false && !rMeta.explicitUntick) {
+            nextLogs[dateKey][hId] = true;
+            nextMeta[dateKey][hId] = { value: true, updatedAt: rMeta.updatedAt };
+          } else {
+            nextLogs[dateKey][hId] = Boolean(rMeta.value);
+            nextMeta[dateKey][hId] = { ...rMeta };
+          }
+        } else {
+          // Legacy fallback when neither side has metadata
+          const val = Boolean(lDayLogs[hId]) || Boolean(rDayLogs[hId]);
+          nextLogs[dateKey][hId] = val;
+          if (val) {
+            nextMeta[dateKey][hId] = { value: true, updatedAt: remote.updatedAt || state.updatedAt || Date.now() };
+          }
+        }
+      });
+    });
+
+    state.habitLogs = nextLogs;
+    state.habitMeta = nextMeta;
+
+    // 3. Merge dayOverrides per date using dayOverrideMeta timestamps
+    const allOverrideDates = new Set([
+      ...Object.keys(remote.dayOverrides || {}),
+      ...Object.keys(state.dayOverrides || {}),
+      ...Object.keys(remote.dayOverrideMeta || {}),
+      ...Object.keys(state.dayOverrideMeta || {})
+    ]);
+
+    const nextOverrides = {};
+    const nextOverrideMeta = {};
+
+    allOverrideDates.forEach((dateKey) => {
+      const rMode = remote.dayOverrides?.[dateKey];
+      const lMode = state.dayOverrides?.[dateKey];
+      const rM = remote.dayOverrideMeta?.[dateKey];
+      const lM = state.dayOverrideMeta?.[dateKey];
+
+      if (lM && rM) {
+        if (lM.updatedAt >= rM.updatedAt) {
+          nextOverrides[dateKey] = lM.mode;
+          nextOverrideMeta[dateKey] = { ...lM };
+        } else {
+          nextOverrides[dateKey] = rM.mode;
+          nextOverrideMeta[dateKey] = { ...rM };
+        }
+      } else if (lM) {
+        nextOverrides[dateKey] = lM.mode;
+        nextOverrideMeta[dateKey] = { ...lM };
+      } else if (rM) {
+        nextOverrides[dateKey] = rM.mode;
+        nextOverrideMeta[dateKey] = { ...rM };
+      } else {
+        const chosen = lMode || rMode;
+        if (chosen) nextOverrides[dateKey] = chosen;
+      }
+    });
+
+    state.dayOverrides = nextOverrides;
+    state.dayOverrideMeta = nextOverrideMeta;
+
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  }
+
+  async function fetchRemoteFile(apiBaseUrl, token) {
+    const res = await fetch(`${apiBaseUrl}?t=${Date.now()}`, {
+      cache: 'no-store',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json'
+      }
+    });
+    if (res.status === 404) return { sha: null, remoteJson: null };
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const decoded = decodeURIComponent(escape(atob((data.content || '').replace(/\n/g, ''))));
+    return { sha: data.sha, remoteJson: JSON.parse(decoded) };
+  }
+
+  async function putRemoteFile(apiBaseUrl, token, sha, contentObj) {
+    const encoded = btoa(unescape(encodeURIComponent(JSON.stringify(contentObj, null, 2))));
+    return fetch(apiBaseUrl, {
+      method: 'PUT',
+      headers: {
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({
+        message: `Sync Today (${new Date().toISOString()})`,
+        content: encoded,
+        ...(sha ? { sha } : {})
+      })
+    });
+  }
+
+  async function syncWithGitHub(pushLocal = true) {
+    const { owner, repo, path, token } = syncConfig;
+    if (!owner || !repo || !token) return;
+    if (syncInFlight) {
+      if (pushLocal) pendingPush = true;
+      return;
+    }
+
+    syncInFlight = true;
+    const filePath = path || 'tasks.json';
+    const apiBaseUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`;
+
+    try {
+      setSyncBadge('Syncing...');
+      let { sha, remoteJson } = await fetchRemoteFile(apiBaseUrl, token);
+
+      if (remoteJson) {
+        mergeRemoteState(remoteJson);
+        renderCurrentTab();
+      }
+
+      if (!pushLocal && !pendingPush) {
+        setSyncBadge(`Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+        return;
+      }
+
+      pendingPush = false;
+      state.updatedAt = Date.now();
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+
+      let putRes = await putRemoteFile(apiBaseUrl, token, sha, state);
+
+      // Optimistic concurrency retry if SHA changed concurrently
+      if (putRes.status === 409 || putRes.status === 422) {
+        const latest = await fetchRemoteFile(apiBaseUrl, token);
+        if (latest.remoteJson) {
+          mergeRemoteState(latest.remoteJson);
+          renderCurrentTab();
+        }
+        putRes = await putRemoteFile(apiBaseUrl, token, latest.sha, state);
+      }
+
+      if (!putRes.ok) throw new Error(`Save ${putRes.status}`);
+
+      setSyncBadge(`Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+      renderCurrentTab();
+    } catch (err) {
+      setSyncBadge(`Err: ${err.message}`);
+    } finally {
+      syncInFlight = false;
+      if (pendingPush) {
+        queueSync();
+      }
+    }
   }
 
   // --- Event Listeners & Navigation ---
@@ -849,8 +1020,8 @@
   document.getElementById('dayModeBtn').addEventListener('click', () => {
     const todayKey = toDateKey();
     const nextMode = getDayMode(todayKey) === 'workday' ? 'offday' : 'workday';
-    state.dayOverrides[todayKey] = nextMode;
-    saveState();
+    setDayModeValue(todayKey, nextMode, Date.now());
+    saveState(true);
     renderToday();
   });
 
@@ -859,7 +1030,6 @@
     renderToday();
   });
 
-  // Quick Add Submit
   document.getElementById('quickAddForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const input = document.getElementById('quickAddInput');
@@ -877,7 +1047,7 @@
       updatedAt: Date.now()
     });
     input.value = '';
-    saveState();
+    saveState(true);
     renderCurrentTab();
   });
 
@@ -940,7 +1110,7 @@
 
     document.getElementById('quickAddInput').value = '';
     document.getElementById('taskModalOverlay').classList.add('hidden');
-    saveState();
+    saveState(true);
     renderCurrentTab();
   });
 
@@ -950,7 +1120,7 @@
     if (task) {
       task.deleted = true;
       task.updatedAt = Date.now();
-      saveState();
+      saveState(true);
     }
     document.getElementById('taskModalOverlay').classList.add('hidden');
     renderCurrentTab();
@@ -1003,10 +1173,10 @@
       token: document.getElementById('ghToken').value.trim()
     };
     localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(syncConfig));
-    syncWithGitHub();
+    syncWithGitHub(true);
   });
 
-  document.getElementById('pullSyncBtn').addEventListener('click', syncWithGitHub);
+  document.getElementById('pullSyncBtn').addEventListener('click', () => syncWithGitHub(true));
 
   // JSON Export / Import
   document.getElementById('exportJsonBtn').addEventListener('click', () => {
@@ -1025,7 +1195,7 @@
       try {
         const imported = JSON.parse(reader.result);
         mergeRemoteState(imported);
-        saveState();
+        saveState(true);
         renderCurrentTab();
         showToast('Backup imported', () => {});
       } catch {
@@ -1035,7 +1205,6 @@
     reader.readAsText(file);
   });
 
-  // Subtle Celebration Confetti
   function launchConfetti() {
     const canvas = document.getElementById('confettiCanvas');
     const ctx = canvas.getContext('2d');
@@ -1075,12 +1244,12 @@
       .replace(/"/g, '&quot;');
   }
 
-  // Register Service Worker & Initial Render
+  // Register Service Worker & Initial Render (Pull-first on load)
   if ('serviceWorker' in navigator) {
     navigator.serviceWorker.register('./sw.js').catch(() => {});
   }
 
   renderToday();
-  if (syncConfig.token) syncWithGitHub();
-  setInterval(renderToday, 60000); // Keeps Now/Next strip & midnight rollover fresh
+  if (syncConfig.token) syncWithGitHub(false);
+  setInterval(renderToday, 60000);
 })();
