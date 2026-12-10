@@ -78,9 +78,11 @@
     return `${h12}:${m} ${ampm}`;
   }
 
-  // --- App State ---
+  // --- Durable Phone Storage (localStorage + IndexedDB Mirror) ---
   const STORAGE_KEY = 'today_app_state_v1';
   const SYNC_CFG_KEY = 'today_app_sync_cfg_v1';
+  const DB_NAME = 'today_phone_backup_db';
+  const DB_STORE = 'snapshots';
 
   const defaultState = {
     updatedAt: Date.now(),
@@ -105,8 +107,53 @@
   let editingSubtasks = [];
   let selectedWeekdays = [];
 
-  function isReadOnly() {
-    return Boolean(syncConfig.readOnly);
+  function openBackupDB() {
+    return new Promise((resolve, reject) => {
+      if (!('indexedDB' in window)) return reject(new Error('No IndexedDB'));
+      const req = indexedDB.open(DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(DB_STORE)) {
+          db.createObjectStore(DB_STORE);
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error);
+    });
+  }
+
+  async function mirrorToIndexedDB(snapshot) {
+    try {
+      const db = await openBackupDB();
+      const tx = db.transaction(DB_STORE, 'readwrite');
+      tx.objectStore(DB_STORE).put(snapshot, 'latest_state');
+    } catch {
+      // Ignore if IndexedDB is restricted
+    }
+  }
+
+  async function readFromIndexedDB() {
+    try {
+      const db = await openBackupDB();
+      return new Promise((resolve) => {
+        const tx = db.transaction(DB_STORE, 'readonly');
+        const req = tx.objectStore(DB_STORE).get('latest_state');
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+      });
+    } catch {
+      return null;
+    }
+  }
+
+  async function requestPersistentStorage() {
+    try {
+      if (navigator.storage && navigator.storage.persist) {
+        await navigator.storage.persist();
+      }
+    } catch {
+      // Best-effort browser permission
+    }
   }
 
   function loadState() {
@@ -126,11 +173,16 @@
     }
   }
 
-  function saveState(triggerSync = true) {
-    if (isReadOnly()) return;
+  function saveState(triggerBackup = true) {
     state.updatedAt = Date.now();
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-    if (triggerSync) queueSync();
+    const serialized = JSON.stringify(state);
+    try {
+      localStorage.setItem(STORAGE_KEY, serialized);
+    } catch {
+      // Fallback if localStorage quota is full
+    }
+    mirrorToIndexedDB(state);
+    if (triggerBackup) queueCloudBackup();
   }
 
   function setHabitValue(dateKey, habitId, value, ts = Date.now()) {
@@ -158,11 +210,10 @@
         repo: '',
         path: 'tasks.json',
         token: '',
-        readOnly: false,
         ...(JSON.parse(localStorage.getItem(SYNC_CFG_KEY)) || {})
       };
     } catch {
-      return { owner: '', repo: '', path: 'tasks.json', token: '', readOnly: false };
+      return { owner: '', repo: '', path: 'tasks.json', token: '' };
     }
   }
 
@@ -251,33 +302,14 @@
     return { title: text || raw.trim(), startDate, dueDate, recurrence, tag };
   }
 
-  function applyReadOnlyUI() {
-    const ro = isReadOnly();
-    const dock = document.getElementById('quickAddDock');
-    const newTaskBtn = document.getElementById('openNewTaskBtn');
-    const modeBtn = document.getElementById('dayModeBtn');
-
-    if (newTaskBtn) newTaskBtn.classList.toggle('hidden', ro);
-    if (modeBtn) modeBtn.disabled = ro;
-
-    if (dock) {
-      if (ro) {
-        dock.classList.add('hidden');
-      } else if (activeTab === 'today' || activeTab === 'upcoming') {
-        dock.classList.remove('hidden');
-      }
-    }
-  }
-
   // --- Rendering: Today ---
   function renderToday() {
     const now = new Date();
     const todayKey = toDateKey(now);
     const mode = getDayMode(todayKey);
     const schedule = SCHEDULES[mode];
-    const ro = isReadOnly();
 
-    document.getElementById('headerTitle').textContent = ro ? 'Today (Read-Only)' : 'Today';
+    document.getElementById('headerTitle').textContent = 'Today';
     document.getElementById('headerDate').textContent = now.toLocaleDateString('en-US', {
       weekday: 'short', month: 'short', day: 'numeric'
     });
@@ -310,15 +342,13 @@
       const card = document.createElement('div');
       card.className = `task-card ${done ? 'completed' : ''}`;
       card.innerHTML = `
-        <button class="check-btn habit" aria-label="Toggle ${h.title}" ${ro ? 'disabled' : ''}>${done ? '✓' : ''}</button>
+        <button class="check-btn habit" aria-label="Toggle ${h.title}">${done ? '✓' : ''}</button>
         <div class="task-body">
           <div class="task-title">${h.title}</div>
         </div>
         <span class="time-window">${h.time}</span>
       `;
-      if (!ro) {
-        card.querySelector('.check-btn').addEventListener('click', () => toggleHabit(todayKey, h.id, h.title));
-      }
+      card.querySelector('.check-btn').addEventListener('click', () => toggleHabit(todayKey, h.id, h.title));
       routineListEl.appendChild(card);
     });
 
@@ -345,7 +375,7 @@
     document.getElementById('emptyTodayState').classList.toggle('hidden', activeTasks.length > 0);
 
     activeTasks.forEach((t) => {
-      taskListEl.appendChild(buildTaskCard(t, todayKey, false, ro));
+      taskListEl.appendChild(buildTaskCard(t, todayKey, false));
     });
 
     const doneSection = document.getElementById('doneSection');
@@ -357,15 +387,14 @@
     doneList.innerHTML = '';
 
     completedTodayTasks.forEach((t) => {
-      doneList.appendChild(buildTaskCard(t, todayKey, true, ro));
+      doneList.appendChild(buildTaskCard(t, todayKey, true));
     });
 
     const streakInfo = computeStreakStats();
     document.getElementById('headerStreakCount').textContent = streakInfo.current;
-    applyReadOnlyUI();
   }
 
-  function buildTaskCard(task, todayKey, isDone, ro) {
+  function buildTaskCard(task, todayKey, isDone) {
     const card = document.createElement('div');
     card.className = `task-card ${isDone ? 'completed' : ''}`;
 
@@ -392,27 +421,24 @@
     }
 
     card.innerHTML = `
-      <button class="check-btn" aria-label="Complete task" ${ro ? 'disabled' : ''}>${isDone ? '✓' : ''}</button>
+      <button class="check-btn" aria-label="Complete task">${isDone ? '✓' : ''}</button>
       <div class="task-body">
         <div class="task-title">${escapeHtml(task.title)}</div>
         ${badges.length ? `<div class="task-meta">${badges.join('')}</div>` : ''}
       </div>
-      <span class="time-window">${ro ? '' : '▸'}</span>
+      <span class="time-window">▸</span>
     `;
 
-    if (!ro) {
-      card.querySelector('.check-btn').addEventListener('click', (e) => {
-        e.stopPropagation();
-        toggleTask(task.id, todayKey);
-      });
-      card.querySelector('.task-body').addEventListener('click', () => openTaskModal(task.id));
-    }
+    card.querySelector('.check-btn').addEventListener('click', (e) => {
+      e.stopPropagation();
+      toggleTask(task.id, todayKey);
+    });
+    card.querySelector('.task-body').addEventListener('click', () => openTaskModal(task.id));
     return card;
   }
 
   // --- Toggle Actions & Undo Toast ---
   function toggleHabit(dateKey, habitId, label) {
-    if (isReadOnly()) return;
     const prev = Boolean(state.habitLogs[dateKey]?.[habitId]);
     const next = !prev;
     setHabitValue(dateKey, habitId, next, Date.now());
@@ -430,7 +456,6 @@
   }
 
   function toggleTask(taskId, dateKey) {
-    if (isReadOnly()) return;
     const task = state.tasks.find((t) => t.id === taskId);
     if (!task) return;
 
@@ -468,7 +493,7 @@
   }
 
   document.getElementById('toastUndoBtn').addEventListener('click', () => {
-    if (lastUndoAction && !isReadOnly()) lastUndoAction();
+    if (lastUndoAction) lastUndoAction();
     document.getElementById('undoToast').classList.add('hidden');
   });
 
@@ -486,7 +511,6 @@
     const todayKey = toDateKey();
     const container = document.getElementById('upcomingContainer');
     container.innerHTML = '';
-    const ro = isReadOnly();
 
     const upcoming = state.tasks.filter((t) => {
       if (t.deleted) return false;
@@ -539,18 +563,15 @@
               ${info.map((i) => `<span class="meta-chip">${escapeHtml(i)}</span>`).join('')}
             </div>
           </div>
-          <span class="time-window">${ro ? '' : '▸'}</span>
+          <span class="time-window">▸</span>
         `;
-        if (!ro) {
-          card.addEventListener('click', () => openTaskModal(t.id));
-        }
+        card.addEventListener('click', () => openTaskModal(t.id));
         cardList.appendChild(card);
       });
 
       sec.appendChild(cardList);
       container.appendChild(sec);
     });
-    applyReadOnlyUI();
   }
 
   // --- Analytics & Heat Map Engine ---
@@ -713,7 +734,6 @@
 
   // --- Task Create / Edit Modal ---
   function openTaskModal(taskId = null, prefill = null) {
-    if (isReadOnly()) return;
     const overlay = document.getElementById('taskModalOverlay');
     const isNew = !taskId;
     document.getElementById('modalTitle').textContent = isNew ? 'New Task' : 'Edit Task';
@@ -781,17 +801,17 @@
     });
   }
 
-  // --- Conflict-Safe GitHub Sync (Phone = Read/Write, Laptop = Read-Only) ---
-  let syncTimeout = null;
-  let syncInFlight = false;
-  let pendingPush = false;
+  // --- Phone Cloud Backup (Private GitHub Repo) ---
+  let backupTimeout = null;
+  let backupInFlight = false;
+  let pendingBackup = false;
 
-  function queueSync() {
-    if (isReadOnly() || !syncConfig.owner || !syncConfig.repo || !syncConfig.token) return;
-    pendingPush = true;
-    setSyncBadge('Pending...');
-    clearTimeout(syncTimeout);
-    syncTimeout = setTimeout(() => syncWithGitHub(true), 1500);
+  function queueCloudBackup() {
+    if (!syncConfig.owner || !syncConfig.repo || !syncConfig.token) return;
+    pendingBackup = true;
+    setSyncBadge('Saving...');
+    clearTimeout(backupTimeout);
+    backupTimeout = setTimeout(() => backupToGitHub(true), 1500);
   }
 
   function setSyncBadge(text) {
@@ -805,17 +825,6 @@
 
   function mergeRemoteState(remote) {
     if (!remote || typeof remote !== 'object') return;
-
-    // In Read-Only mode (e.g., laptop), accept remote snapshot cleanly for viewing
-    if (isReadOnly()) {
-      state = {
-        ...structuredClone(defaultState),
-        ...remote,
-        settings: state.settings
-      };
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-      return;
-    }
 
     const map = new Map();
     (remote.tasks || []).forEach((rt) => map.set(rt.id, { ...rt }));
@@ -943,6 +952,7 @@
     state.dayOverrideMeta = nextOverrideMeta;
 
     localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+    mirrorToIndexedDB(state);
   }
 
   async function fetchRemoteFile(apiBaseUrl, token) {
@@ -970,47 +980,43 @@
         'Content-Type': 'application/json'
       },
       body: JSON.stringify({
-        message: `Sync Today (${new Date().toISOString()})`,
+        message: `Phone backup (${new Date().toISOString()})`,
         content: encoded,
         ...(sha ? { sha } : {})
       })
     });
   }
 
-  async function syncWithGitHub(pushLocal = true) {
+  async function backupToGitHub(pushLocal = true) {
     const { owner, repo, path, token } = syncConfig;
     if (!owner || !repo || !token) return;
-    if (syncInFlight) {
-      if (pushLocal && !isReadOnly()) pendingPush = true;
+    if (backupInFlight) {
+      if (pushLocal) pendingBackup = true;
       return;
     }
 
-    syncInFlight = true;
+    backupInFlight = true;
     const filePath = path || 'tasks.json';
     const apiBaseUrl = `https://api.github.com/repos/${owner}/${repo}/contents/${filePath}`;
 
     try {
-      setSyncBadge('Syncing...');
-      const { sha, remoteJson } = await fetchRemoteFile(apiBaseUrl, token);
+      setSyncBadge('Backing up...');
+      let { sha, remoteJson } = await fetchRemoteFile(apiBaseUrl, token);
 
       if (remoteJson) {
         mergeRemoteState(remoteJson);
         renderCurrentTab();
       }
 
-      // Read-only devices (e.g., laptop) never push back to GitHub
-      if (isReadOnly() || (!pushLocal && !pendingPush)) {
-        setSyncBadge(
-          isReadOnly()
-            ? `Read-Only · ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-            : `Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`
-        );
+      if (!pushLocal && !pendingBackup) {
+        setSyncBadge(`Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
         return;
       }
 
-      pendingPush = false;
+      pendingBackup = false;
       state.updatedAt = Date.now();
       localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      mirrorToIndexedDB(state);
 
       let putRes = await putRemoteFile(apiBaseUrl, token, sha, state);
 
@@ -1025,14 +1031,14 @@
 
       if (!putRes.ok) throw new Error(`Save ${putRes.status}`);
 
-      setSyncBadge(`Synced ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
+      setSyncBadge(`Saved ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
       renderCurrentTab();
     } catch (err) {
-      setSyncBadge(`Err: ${err.message}`);
+      setSyncBadge(`Queued locally (${err.message})`);
     } finally {
-      syncInFlight = false;
-      if (pendingPush && !isReadOnly()) {
-        queueSync();
+      backupInFlight = false;
+      if (pendingBackup) {
+        queueCloudBackup();
       }
     }
   }
@@ -1046,12 +1052,12 @@
     document.querySelectorAll('.tab-view').forEach((v) => v.classList.add('hidden'));
     document.getElementById(`view-${tab}`).classList.remove('hidden');
 
-    const showQuickAdd = !isReadOnly() && (tab === 'today' || tab === 'upcoming');
+    const showQuickAdd = tab === 'today' || tab === 'upcoming';
     document.getElementById('quickAddDock').classList.toggle('hidden', !showQuickAdd);
 
     if (tab !== 'today') {
-      const baseTitle = tab.charAt(0).toUpperCase() + tab.slice(1);
-      document.getElementById('headerTitle').textContent = isReadOnly() ? `${baseTitle} (Read-Only)` : baseTitle;
+      document.getElementById('headerTitle').textContent =
+        tab.charAt(0).toUpperCase() + tab.slice(1);
     }
     renderCurrentTab();
   }
@@ -1060,7 +1066,6 @@
     if (activeTab === 'today') renderToday();
     else if (activeTab === 'upcoming') renderUpcoming();
     else if (activeTab === 'insights') renderInsights();
-    applyReadOnlyUI();
   }
 
   document.querySelectorAll('.nav-item').forEach((btn) =>
@@ -1070,7 +1075,6 @@
   document.getElementById('streakChip').addEventListener('click', () => switchTab('insights'));
 
   document.getElementById('dayModeBtn').addEventListener('click', () => {
-    if (isReadOnly()) return;
     const todayKey = toDateKey();
     const nextMode = getDayMode(todayKey) === 'workday' ? 'offday' : 'workday';
     setDayModeValue(todayKey, nextMode, Date.now());
@@ -1085,7 +1089,6 @@
 
   document.getElementById('quickAddForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    if (isReadOnly()) return;
     const input = document.getElementById('quickAddInput');
     if (!input.value.trim()) return;
     const parsed = parseQuickAdd(input.value);
@@ -1106,7 +1109,6 @@
   });
 
   document.getElementById('quickAddDetailsBtn').addEventListener('click', () => {
-    if (isReadOnly()) return;
     const raw = document.getElementById('quickAddInput').value.trim();
     openTaskModal(null, raw ? parseQuickAdd(raw) : null);
   });
@@ -1137,7 +1139,6 @@
 
   document.getElementById('taskEditForm').addEventListener('submit', (e) => {
     e.preventDefault();
-    if (isReadOnly()) return;
     const id = document.getElementById('editTaskId').value;
     const payload = {
       title: document.getElementById('editTaskTitle').value.trim(),
@@ -1171,7 +1172,6 @@
   });
 
   document.getElementById('deleteTaskBtn').addEventListener('click', () => {
-    if (isReadOnly()) return;
     const id = document.getElementById('editTaskId').value;
     const task = state.tasks.find((t) => t.id === id);
     if (task) {
@@ -1216,45 +1216,24 @@
     saveState(false);
   });
 
-  // Inject Read-Only Mode toggle inside GitHub Sync card if not already in HTML
-  const syncCard = document.querySelector('#view-settings .form-stack');
-  if (syncCard && !document.getElementById('ghReadOnly')) {
-    const roRow = document.createElement('label');
-    roRow.className = 'setting-row';
-    roRow.style.borderBottom = 'none';
-    roRow.innerHTML = `
-      <div>
-        <div class="setting-label">Read-Only Mode (Laptop)</div>
-        <div class="setting-desc">Pulls data from GitHub without editing or pushing</div>
-      </div>
-      <input type="checkbox" id="ghReadOnly" class="toggle-input" />
-    `;
-    syncCard.insertBefore(roRow, syncCard.querySelector('.btn-row'));
-  }
-
-  const roCheckbox = document.getElementById('ghReadOnly');
-  if (roCheckbox) roCheckbox.checked = Boolean(syncConfig.readOnly);
-
+  // Cloud Backup Settings
   document.getElementById('ghOwner').value = syncConfig.owner || '';
   document.getElementById('ghRepo').value = syncConfig.repo || '';
   document.getElementById('ghPath').value = syncConfig.path || 'tasks.json';
   document.getElementById('ghToken').value = syncConfig.token || '';
 
   document.getElementById('saveSyncBtn').addEventListener('click', () => {
-    const roVal = roCheckbox ? roCheckbox.checked : false;
     syncConfig = {
       owner: document.getElementById('ghOwner').value.trim(),
       repo: document.getElementById('ghRepo').value.trim(),
       path: document.getElementById('ghPath').value.trim() || 'tasks.json',
-      token: document.getElementById('ghToken').value.trim(),
-      readOnly: roVal
+      token: document.getElementById('ghToken').value.trim()
     };
     localStorage.setItem(SYNC_CFG_KEY, JSON.stringify(syncConfig));
-    applyReadOnlyUI();
-    syncWithGitHub(!roVal);
+    backupToGitHub(true);
   });
 
-  document.getElementById('pullSyncBtn').addEventListener('click', () => syncWithGitHub(!isReadOnly()));
+  document.getElementById('pullSyncBtn').addEventListener('click', () => backupToGitHub(true));
 
   // JSON Export / Import
   document.getElementById('exportJsonBtn').addEventListener('click', () => {
@@ -1266,7 +1245,6 @@
   });
 
   document.getElementById('importJsonInput').addEventListener('change', (e) => {
-    if (isReadOnly()) return;
     const file = e.target.files[0];
     if (!file) return;
     const reader = new FileReader();
@@ -1323,12 +1301,25 @@
       .replace(/"/g, '&quot;');
   }
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
-  }
+  // Boot: Recover from IndexedDB if localStorage was empty, request persistent storage, and restore from GitHub if configured
+  (async function initPhoneApp() {
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('./sw.js').catch(() => {});
+    }
+    await requestPersistentStorage();
 
-  renderToday();
-  applyReadOnlyUI();
-  if (syncConfig.token) syncWithGitHub(!isReadOnly());
-  setInterval(renderToday, 60000);
+    if (!localStorage.getItem(STORAGE_KEY)) {
+      const dbBackup = await readFromIndexedDB();
+      if (dbBackup && typeof dbBackup === 'object') {
+        state = { ...structuredClone(defaultState), ...dbBackup };
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      }
+    } else {
+      mirrorToIndexedDB(state);
+    }
+
+    renderToday();
+    if (syncConfig.token) backupToGitHub(false);
+    setInterval(renderToday, 60000);
+  })();
 })();
